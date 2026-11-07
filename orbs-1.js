@@ -1,206 +1,344 @@
 delete window.$;
-let wpRequire = webpackChunkdiscord_app.push([[Symbol()], {}, r => r]);
-webpackChunkdiscord_app.pop();
+(async () => {
+	let wpRequire = webpackChunkdiscord_app.push([[Symbol()], {}, r => r]);
+	webpackChunkdiscord_app.pop();
 
+	const modules = Object.values(wpRequire.c);
 
-let ApplicationStreamingStore = Object.values(wpRequire.c).find(x => x?.exports?.Z?.__proto__?.getStreamerActiveStreamMetadata)?.exports?.Z;
-let RunningGameStore, QuestsStore, ChannelStore, GuildChannelStore, FluxDispatcher, api
-if (!ApplicationStreamingStore) {
-	ApplicationStreamingStore = Object.values(wpRequire.c).find(x => x?.exports?.A?.__proto__?.getStreamerActiveStreamMetadata).exports.A;
-	RunningGameStore = Object.values(wpRequire.c).find(x => x?.exports?.Ay?.getRunningGames).exports.Ay;
-	QuestsStore = Object.values(wpRequire.c).find(x => x?.exports?.A?.__proto__?.getQuest).exports.A;
-	ChannelStore = Object.values(wpRequire.c).find(x => x?.exports?.A?.__proto__?.getAllThreadsForParent).exports.A;
-	GuildChannelStore = Object.values(wpRequire.c).find(x => x?.exports?.Ay?.getSFWDefaultChannel).exports.Ay;
-	FluxDispatcher = Object.values(wpRequire.c).find(x => x?.exports?.h?.__proto__?.flushWaitQueue).exports.h;
-	api = Object.values(wpRequire.c).find(x => x?.exports?.Bo?.get).exports.Bo;
-} else {
-	RunningGameStore = Object.values(wpRequire.c).find(x => x?.exports?.ZP?.getRunningGames).exports.ZP;
-	QuestsStore = Object.values(wpRequire.c).find(x => x?.exports?.Z?.__proto__?.getQuest).exports.Z;
-	ChannelStore = Object.values(wpRequire.c).find(x => x?.exports?.Z?.__proto__?.getAllThreadsForParent).exports.Z;
-	GuildChannelStore = Object.values(wpRequire.c).find(x => x?.exportas?.ZP?.getSFWDefaultChannel).exports.ZP;
-	FluxDispatcher = Object.values(wpRequire.c).find(x => x?.exports?.Z?.__proto__?.flushWaitQueue).exports.Z;
-	api = Object.values(wpRequire.c).find(x => x?.exports?.tn?.get).exports.tn;
-}
+	// ─── Module finders (ported from working orbs-2.js) ─────────────────────────
 
-const supportedTasks = ["WATCH_VIDEO", "PLAY_ON_DESKTOP", "STREAM_ON_DESKTOP", "PLAY_ACTIVITY", "WATCH_VIDEO_ON_MOBILE"]
-let quests = [...QuestsStore.quests.values()].filter(x => x.userStatus?.enrolledAt && !x.userStatus?.completedAt && new Date(x.config.expiresAt).getTime() > Date.now() && supportedTasks.find(y => Object.keys((x.config.taskConfig ?? x.config.taskConfigV2).tasks).includes(y)))
-let isApp = typeof DiscordNative !== "undefined"
-if (quests.length === 0) {
-	console.log("You don't have any uncompleted quests!")
-} else {
-	console.log(`Found ${quests.length} uncompleted quest(s). Starting auto-completion...`)
-	let questIndex = 0
+	// Find a Flux store by its constructor's displayName (most reliable)
+	const findStore = (storeName) => {
+		for (const m of modules) {
+			try {
+				const exp = m?.exports;
+				if (!exp || typeof exp !== 'object') continue;
+				for (const key of Object.keys(exp)) {
+					const prop = exp[key];
+					if (prop && typeof prop === 'object'
+						&& prop.__proto__?.constructor?.displayName === storeName) {
+						return prop;
+					}
+				}
+			} catch {}
+		}
+		return null;
+	};
 
-	let doJob = function () {
-		const quest = quests[questIndex++]
+	// Find FluxDispatcher by its unique _subscriptions property
+	const findDispatcher = () => {
+		for (const m of modules) {
+			try {
+				const exp = m?.exports;
+				if (!exp || typeof exp !== 'object') continue;
+				for (const key of Object.keys(exp)) {
+					const prop = exp[key];
+					if (prop && prop._subscriptions
+						&& typeof prop.subscribe === 'function'
+						&& typeof prop.dispatch === 'function'
+						&& typeof prop.__proto__?.flushWaitQueue === 'function') {
+						return prop;
+					}
+				}
+			} catch {}
+		}
+		return null;
+	};
+
+	// Find the real HTTP API module: has .get, .post, .del (NOT .delete) and no _dispatcher
+	const findAPI = () => {
+		for (const m of modules) {
+			try {
+				const exp = m?.exports;
+				if (!exp || typeof exp !== 'object') continue;
+				for (const key of Object.keys(exp)) {
+					const prop = exp[key];
+					if (prop
+						&& typeof prop.get === 'function'
+						&& typeof prop.post === 'function'
+						&& typeof prop.del === 'function'
+						&& !prop._dispatcher) {
+						return prop;
+					}
+				}
+			} catch {}
+		}
+		return null;
+	};
+
+	// Fallback: find by method name on export or prototype
+	const getCandidate = (pred) => modules.find(pred);
+	const getExport = (obj, path) => path.split('.').reduce((acc, key) => acc?.[key], obj);
+
+	// ─── Resolve modules ─────────────────────────────────────────────────────────
+
+	let ApplicationStreamingStore = findStore('ApplicationStreamingStore');
+	let RunningGameStore          = findStore('RunningGameStore');
+	let QuestsStore               = findStore('QuestStore') || findStore('QuestsStore');
+	let ChannelStore              = findStore('ChannelStore');
+	let GuildChannelStore         = findStore('GuildChannelStore');
+	let FluxDispatcher            = findDispatcher();
+	let api                       = findAPI();
+
+	// Hard-coded fallbacks (from known minified export keys across Discord versions)
+	if (!ApplicationStreamingStore) {
+		ApplicationStreamingStore =
+			getExport(getCandidate(x => x?.exports?.Z?.__proto__?.getStreamerActiveStreamMetadata), 'exports.Z') ||
+			getExport(getCandidate(x => x?.exports?.A?.__proto__?.getStreamerActiveStreamMetadata), 'exports.A');
+	}
+	if (!RunningGameStore) {
+		RunningGameStore =
+			getExport(getCandidate(x => x?.exports?.ZP?.getRunningGames), 'exports.ZP') ||
+			getExport(getCandidate(x => x?.exports?.Ay?.getRunningGames), 'exports.Ay');
+	}
+	if (!QuestsStore) {
+		QuestsStore =
+			getExport(getCandidate(x => x?.exports?.Z?.__proto__?.getQuest), 'exports.Z') ||
+			getExport(getCandidate(x => x?.exports?.A?.__proto__?.getQuest), 'exports.A');
+	}
+	if (!ChannelStore) {
+		ChannelStore =
+			getExport(getCandidate(x => x?.exports?.Z?.__proto__?.getAllThreadsForParent), 'exports.Z') ||
+			getExport(getCandidate(x => x?.exports?.A?.__proto__?.getAllThreadsForParent), 'exports.A');
+	}
+	if (!GuildChannelStore) {
+		GuildChannelStore =
+			getExport(getCandidate(x => x?.exports?.ZP?.getSFWDefaultChannel), 'exports.ZP') ||
+			getExport(getCandidate(x => x?.exports?.Ay?.getSFWDefaultChannel), 'exports.Ay');
+	}
+	if (!FluxDispatcher) {
+		FluxDispatcher =
+			getExport(getCandidate(x => x?.exports?.Z?.__proto__?.flushWaitQueue), 'exports.Z') ||
+			getExport(getCandidate(x => x?.exports?.h?.__proto__?.flushWaitQueue), 'exports.h');
+	}
+	if (!api) {
+		api =
+			getExport(getCandidate(x => x?.exports?.tn?.get), 'exports.tn') ||
+			getExport(getCandidate(x => x?.exports?.Bo?.get), 'exports.Bo');
+	}
+
+	console.log('[ORBS] Module resolution:', {
+		ApplicationStreamingStore: !!ApplicationStreamingStore,
+		RunningGameStore:          !!RunningGameStore,
+		QuestsStore:               !!QuestsStore,
+		ChannelStore:              !!ChannelStore,
+		GuildChannelStore:         !!GuildChannelStore,
+		FluxDispatcher:            !!FluxDispatcher,
+		api:                       !!api,
+	});
+
+	if (!ApplicationStreamingStore || !RunningGameStore || !QuestsStore || !ChannelStore || !GuildChannelStore || !FluxDispatcher || !api) {
+		console.error('[ORBS] Failed to find all required Discord modules!');
+		throw new Error('Discord modules could not be resolved.');
+	}
+
+	// ─── Quest discovery ─────────────────────────────────────────────────────────
+
+	const supportedTasks = ["WATCH_VIDEO", "PLAY_ON_DESKTOP", "STREAM_ON_DESKTOP", "PLAY_ACTIVITY", "WATCH_VIDEO_ON_MOBILE"];
+	const isApp = typeof DiscordNative !== "undefined";
+
+	// Get all quests from the store (Map → array)
+	const allQuests = [...QuestsStore.quests.values()];
+	console.log(`[ORBS] Total quests in store: ${allQuests.length}`);
+
+	// Filter for enrolled, uncompleted, unexpired quests with a supported task type
+	let quests = allQuests.filter(x =>
+		x.userStatus?.enrolledAt &&
+		!x.userStatus?.completedAt &&
+		new Date(x.config.expiresAt).getTime() > Date.now() &&
+		supportedTasks.find(y => Object.keys((x.config.taskConfig ?? x.config.taskConfigV2).tasks).includes(y))
+	);
+
+	console.log(`[ORBS] Uncompleted quests found: ${quests.length}`);
+
+	if (quests.length === 0) {
+		console.log("[ORBS] You don't have any uncompleted quests!");
+		return;
+	}
+
+	console.log(`[ORBS] Starting auto-completion of ${quests.length} quest(s)...`);
+
+	// ─── Quest processing loop ───────────────────────────────────────────────────
+
+	let questIndex = 0;
+
+	const doJob = function () {
+		const quest = quests[questIndex++];
 		if (!quest) {
-			console.log("All quests completed!")
-			return
+			console.log('[ORBS] All quests completed!');
+			return;
 		}
 
-		const pid = Math.floor(Math.random() * 30000) + 1000
+		const pid           = Math.floor(Math.random() * 30000) + 1000;
+		const questName     = quest.config.messages.questName;
+		const taskConfig    = quest.config.taskConfig ?? quest.config.taskConfigV2;
+		const taskName      = supportedTasks.find(x => taskConfig.tasks[x] != null);
+		const secondsNeeded = taskConfig.tasks[taskName].target;
+		let   secondsDone   = quest.userStatus?.progress?.[taskName]?.value ?? 0;
+		const v2App         = taskConfig.tasks[taskName]?.applications?.[0];
+		const applicationId = quest.config.application?.id ?? v2App?.id;
+		const applicationName = quest.config.application?.name ?? v2App?.name ?? questName;
 
-		const questName = quest.config.messages.questName
-		const taskConfig = quest.config.taskConfig ?? quest.config.taskConfigV2
-		const taskName = supportedTasks.find(x => taskConfig.tasks[x] != null)
-		const secondsNeeded = taskConfig.tasks[taskName].target
-		let secondsDone = quest.userStatus?.progress?.[taskName]?.value ?? 0
+		console.log(`\n[ORBS] ── Quest ${questIndex}/${quests.length}: "${questName}" (${taskName}) | appId: ${applicationId ?? 'N/A'} ──`);
 
-		// v1: quest.config.application.id | v2: taskConfig.tasks[taskName].applications[0].id
-		const v2App = taskConfig.tasks[taskName]?.applications?.[0]
-		const applicationId = quest.config.application?.id ?? v2App?.id
-		const applicationName = quest.config.application?.name ?? v2App?.name ?? questName
-
-		console.log(`\n--- Quest ${questIndex}/${quests.length}: ${questName} (${taskName}) | appId: ${applicationId ?? "N/A"} ---`)
-
+		// ── WATCH_VIDEO / WATCH_VIDEO_ON_MOBILE ──────────────────────────────────
 		if (taskName === "WATCH_VIDEO" || taskName === "WATCH_VIDEO_ON_MOBILE") {
-			const maxFuture = 10, speed = 7, interval = 1
-			const enrolledAt = new Date(quest.userStatus.enrolledAt).getTime()
-			let completed = false
-			let fn = async () => {
-				while (true) {
-					const maxAllowed = Math.floor((Date.now() - enrolledAt) / 1000) + maxFuture
-					const diff = maxAllowed - secondsDone
-					const timestamp = secondsDone + speed
-					if (diff >= speed) {
-						const res = await api.post({ url: `/quests/${quest.id}/video-progress`, body: { timestamp: Math.min(secondsNeeded, timestamp + Math.random()) } })
-						completed = res.body.completed_at != null
-						secondsDone = Math.min(secondsNeeded, timestamp)
-					}
+			const maxFuture = 10, speed = 7, interval = 1;
+			const enrolledAt = new Date(quest.userStatus.enrolledAt).getTime();
+			let completed = false;
 
-					if (timestamp >= secondsNeeded) {
-						break
+			const fn = async () => {
+				while (true) {
+					const maxAllowed = Math.floor((Date.now() - enrolledAt) / 1000) + maxFuture;
+					const diff       = maxAllowed - secondsDone;
+					const timestamp  = secondsDone + speed;
+					if (diff >= speed) {
+						const res = await api.post({
+							url:  `/quests/${quest.id}/video-progress`,
+							body: { timestamp: Math.min(secondsNeeded, timestamp + Math.random()) },
+						});
+						completed  = res.body.completed_at != null;
+						secondsDone = Math.min(secondsNeeded, timestamp);
 					}
-					await new Promise(resolve => setTimeout(resolve, interval * 1000))
+					if (timestamp >= secondsNeeded) break;
+					await new Promise(r => setTimeout(r, interval * 1000));
 				}
 				if (!completed) {
-					await api.post({ url: `/quests/${quest.id}/video-progress`, body: { timestamp: secondsNeeded } })
+					await api.post({ url: `/quests/${quest.id}/video-progress`, body: { timestamp: secondsNeeded } });
 				}
-				console.log(`Quest "${questName}" completed!`)
-				doJob()
-			}
-			fn()
-			console.log(`Spoofing video for ${questName}.`)
+				console.log(`[ORBS] Quest "${questName}" completed!`);
+				doJob();
+			};
+
+			fn();
+			console.log(`[ORBS] Spoofing video for "${questName}"...`);
+
+		// ── PLAY_ON_DESKTOP ───────────────────────────────────────────────────────
 		} else if (taskName === "PLAY_ON_DESKTOP") {
 			if (!isApp) {
-				console.log("This no longer works in browser for non-video quests. Use the discord desktop app to complete the", questName, "quest!")
-				doJob()
+				console.log('[ORBS] PLAY_ON_DESKTOP requires the Discord desktop app. Skipping:', questName);
+				doJob();
 			} else if (!applicationId) {
-				console.log(`Skipping quest "${questName}" - no application data available (applicationId is undefined).`)
-				doJob()
+				console.log(`[ORBS] Skipping "${questName}" – no applicationId found.`);
+				doJob();
 			} else {
 				api.get({ url: `/applications/public?application_ids=${applicationId}` }).then(res => {
-					const appData = res.body[0]
+					const appData = res.body[0];
 					if (!appData) {
-						console.log(`Skipping quest "${questName}" - application data not found from API.`)
-						doJob()
-						return
+						console.log(`[ORBS] Skipping "${questName}" – application data not returned by API.`);
+						doJob();
+						return;
 					}
-					const win32Exe = appData.executables?.find(x => x.os === "win32")
-					const exeName = win32Exe ? win32Exe.name.replace(">", "") : `${appData.name}.exe`
+					const win32Exe = appData.executables?.find(x => x.os === "win32");
+					const exeName  = win32Exe ? win32Exe.name.replace(">", "") : `${appData.name}.exe`;
 
 					const fakeGame = {
-						cmdLine: `C:\\Program Files\\${appData.name}\\${exeName}`,
+						cmdLine:     `C:\\Program Files\\${appData.name}\\${exeName}`,
 						exeName,
-						exePath: `c:/program files/${appData.name.toLowerCase()}/${exeName}`,
-						hidden: false,
-						isLauncher: false,
-						id: applicationId,
-						name: appData.name,
-						pid: pid,
-						pidPath: [pid],
+						exePath:     `c:/program files/${appData.name.toLowerCase()}/${exeName}`,
+						hidden:      false,
+						isLauncher:  false,
+						id:          applicationId,
+						name:        appData.name,
+						pid,
+						pidPath:     [pid],
 						processName: appData.name,
-						start: Date.now(),
-					}
-					const realGames = RunningGameStore.getRunningGames()
-					const fakeGames = [fakeGame]
-					const realGetRunningGames = RunningGameStore.getRunningGames
-					const realGetGameForPID = RunningGameStore.getGameForPID
-					RunningGameStore.getRunningGames = () => fakeGames
-					RunningGameStore.getGameForPID = (pid) => fakeGames.find(x => x.pid === pid)
-					FluxDispatcher.dispatch({ type: "RUNNING_GAMES_CHANGE", removed: realGames, added: [fakeGame], games: fakeGames })
+						start:       Date.now(),
+					};
 
-					let fn = data => {
-						let progress = quest.config.configVersion === 1 ? data.userStatus.streamProgressSeconds : Math.floor(data.userStatus.progress.PLAY_ON_DESKTOP.value)
-						console.log(`Quest progress: ${progress}/${secondsNeeded}`)
+					const realGames          = RunningGameStore.getRunningGames();
+					const fakeGames          = [fakeGame];
+					const realGetRunningGames = RunningGameStore.getRunningGames;
+					const realGetGameForPID   = RunningGameStore.getGameForPID;
+
+					RunningGameStore.getRunningGames = () => fakeGames;
+					RunningGameStore.getGameForPID   = (p) => fakeGames.find(x => x.pid === p);
+					FluxDispatcher.dispatch({ type: "RUNNING_GAMES_CHANGE", removed: realGames, added: [fakeGame], games: fakeGames });
+
+					const fn = data => {
+						const progress = quest.config.configVersion === 1
+							? data.userStatus.streamProgressSeconds
+							: Math.floor(data.userStatus.progress.PLAY_ON_DESKTOP.value);
+						console.log(`[ORBS] Quest progress: ${progress}/${secondsNeeded}`);
 
 						if (progress >= secondsNeeded) {
-							console.log(`Quest "${questName}" completed!`)
-
-							RunningGameStore.getRunningGames = realGetRunningGames
-							RunningGameStore.getGameForPID = realGetGameForPID
-							FluxDispatcher.dispatch({ type: "RUNNING_GAMES_CHANGE", removed: [fakeGame], added: [], games: [] })
-							FluxDispatcher.unsubscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", fn)
-
-							doJob()
+							console.log(`[ORBS] Quest "${questName}" completed!`);
+							RunningGameStore.getRunningGames = realGetRunningGames;
+							RunningGameStore.getGameForPID   = realGetGameForPID;
+							FluxDispatcher.dispatch({ type: "RUNNING_GAMES_CHANGE", removed: [fakeGame], added: [], games: [] });
+							FluxDispatcher.unsubscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", fn);
+							doJob();
 						}
-					}
-					FluxDispatcher.subscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", fn)
+					};
 
-					console.log(`Spoofed your game to ${applicationName}. Wait for ${Math.ceil((secondsNeeded - secondsDone) / 60)} more minutes.`)
+					FluxDispatcher.subscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", fn);
+					console.log(`[ORBS] Spoofed game to "${applicationName}". Wait ${Math.ceil((secondsNeeded - secondsDone) / 60)} more minute(s).`);
 				}).catch(err => {
-					console.error(`Failed to fetch application data for "${questName}":`, err)
-					doJob()
-				})
+					console.error(`[ORBS] Failed to fetch app data for "${questName}":`, err);
+					doJob();
+				});
 			}
+
+		// ── STREAM_ON_DESKTOP ─────────────────────────────────────────────────────
 		} else if (taskName === "STREAM_ON_DESKTOP") {
 			if (!isApp) {
-				console.log("This no longer works in browser for non-video quests. Use the discord desktop app to complete the", questName, "quest!")
-				doJob()
+				console.log('[ORBS] STREAM_ON_DESKTOP requires the Discord desktop app. Skipping:', questName);
+				doJob();
 			} else if (!applicationId) {
-				console.log(`Skipping quest "${questName}" - no application data available (applicationId is undefined).`)
-				doJob()
+				console.log(`[ORBS] Skipping "${questName}" – no applicationId found.`);
+				doJob();
 			} else {
-				let realFunc = ApplicationStreamingStore.getStreamerActiveStreamMetadata
-				ApplicationStreamingStore.getStreamerActiveStreamMetadata = () => ({
-					id: applicationId,
-					pid,
-					sourceName: null
-				})
+				const realFunc = ApplicationStreamingStore.getStreamerActiveStreamMetadata;
+				ApplicationStreamingStore.getStreamerActiveStreamMetadata = () => ({ id: applicationId, pid, sourceName: null });
 
-				let fn = data => {
-					let progress = quest.config.configVersion === 1 ? data.userStatus.streamProgressSeconds : Math.floor(data.userStatus.progress.STREAM_ON_DESKTOP.value)
-					console.log(`Quest progress: ${progress}/${secondsNeeded}`)
+				const fn = data => {
+					const progress = quest.config.configVersion === 1
+						? data.userStatus.streamProgressSeconds
+						: Math.floor(data.userStatus.progress.STREAM_ON_DESKTOP.value);
+					console.log(`[ORBS] Quest progress: ${progress}/${secondsNeeded}`);
 
 					if (progress >= secondsNeeded) {
-						console.log(`Quest "${questName}" completed!`)
-
-						ApplicationStreamingStore.getStreamerActiveStreamMetadata = realFunc
-						FluxDispatcher.unsubscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", fn)
-
-						doJob()
+						console.log(`[ORBS] Quest "${questName}" completed!`);
+						ApplicationStreamingStore.getStreamerActiveStreamMetadata = realFunc;
+						FluxDispatcher.unsubscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", fn);
+						doJob();
 					}
-				}
-				FluxDispatcher.subscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", fn)
+				};
 
-				console.log(`Spoofed your stream to ${applicationName}. Stream any window in vc for ${Math.ceil((secondsNeeded - secondsDone) / 60)} more minutes.`)
-				console.log("Remember that you need at least 1 other person to be in the vc!")
+				FluxDispatcher.subscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", fn);
+				console.log(`[ORBS] Spoofed stream to "${applicationName}". Stream any window in a VC for ${Math.ceil((secondsNeeded - secondsDone) / 60)} more minute(s).`);
+				console.log('[ORBS] You need at least 1 other person in the VC!');
 			}
-		} else if (taskName === "PLAY_ACTIVITY") {
-			const channelId = ChannelStore.getSortedPrivateChannels()[0]?.id ?? Object.values(GuildChannelStore.getAllGuilds()).find(x => x != null && x.VOCAL.length > 0).VOCAL[0].channel.id
-			const streamKey = `call:${channelId}:1`
 
-			let fn = async () => {
-				console.log("Completing quest", questName, "-", quest.config.messages.questName)
+		// ── PLAY_ACTIVITY ─────────────────────────────────────────────────────────
+		} else if (taskName === "PLAY_ACTIVITY") {
+			const channelId = ChannelStore.getSortedPrivateChannels()[0]?.id
+				?? Object.values(GuildChannelStore.getAllGuilds()).find(x => x != null && x.VOCAL?.length > 0)?.VOCAL?.[0]?.channel?.id;
+			const streamKey = `call:${channelId}:1`;
+
+			const fn = async () => {
+				console.log(`[ORBS] Completing PLAY_ACTIVITY quest: "${questName}"`);
 
 				while (true) {
-					const res = await api.post({ url: `/quests/${quest.id}/heartbeat`, body: { stream_key: streamKey, terminal: false } })
-					const progress = res.body.progress.PLAY_ACTIVITY.value
-					console.log(`Quest progress: ${progress}/${secondsNeeded}`)
+					const res      = await api.post({ url: `/quests/${quest.id}/heartbeat`, body: { stream_key: streamKey, terminal: false } });
+					const progress = res.body.progress.PLAY_ACTIVITY.value;
+					console.log(`[ORBS] Quest progress: ${progress}/${secondsNeeded}`);
 
-					await new Promise(resolve => setTimeout(resolve, 20 * 1000))
+					await new Promise(r => setTimeout(r, 20 * 1000));
 
 					if (progress >= secondsNeeded) {
-						await api.post({ url: `/quests/${quest.id}/heartbeat`, body: { stream_key: streamKey, terminal: true } })
-						break
+						await api.post({ url: `/quests/${quest.id}/heartbeat`, body: { stream_key: streamKey, terminal: true } });
+						break;
 					}
 				}
 
-				console.log(`Quest "${questName}" completed!`)
-				doJob()
-			}
-			fn()
+				console.log(`[ORBS] Quest "${questName}" completed!`);
+				doJob();
+			};
+
+			fn();
 		}
-	}
-	doJob()
-}
+	};
+
+	doJob();
+})();
